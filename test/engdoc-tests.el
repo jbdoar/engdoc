@@ -104,5 +104,77 @@
                          "new")))
       (delete-directory directory t))))
 
+(defun engdoc-test--cleanup (directory)
+  "Kill buffers visiting DIRECTORY and delete it."
+  (dolist (buffer (buffer-list))
+    (when-let* ((file (buffer-file-name buffer))
+                ((string-prefix-p directory file)))
+      (kill-buffer buffer)))
+  (delete-directory directory t))
+
+(ert-deftest engdoc-init-applies-identity-and-documents-inherit-it ()
+  (let ((directory (make-temp-file "engdoc-project-" t))
+        (identity '(:name "Widget Line" :id "ACME-0042" :author "J. Engineer")))
+    (unwind-protect
+        (progn
+          (engdoc-init directory identity)
+          (engdoc-add-document 'requirements directory)
+          (dolist (pair '(("project.org" . "ACME-0042-PROJECT")
+                          ("requirements.org" . "ACME-0042-REQ")))
+            (let ((file (expand-file-name (car pair) directory)))
+              (should (equal (engdoc-read-keyword file "ENGDOC_PROJECT_ID")
+                             "ACME-0042"))
+              (should (equal (engdoc-read-keyword file "ENGDOC_PROJECT_NAME")
+                             "Widget Line"))
+              (should (equal (engdoc-read-keyword file "AUTHOR")
+                             "J. Engineer"))
+              (should (equal (engdoc-read-keyword file "ENGDOC_DOCUMENT_ID")
+                             (cdr pair))))))
+      (engdoc-test--cleanup directory))))
+
+(ert-deftest engdoc-set-project-identity-renames-whole-set ()
+  (let ((directory (make-temp-file "engdoc-project-" t)))
+    (unwind-protect
+        (let ((requirements (expand-file-name "requirements.org" directory)))
+          (engdoc-init directory)
+          (engdoc-add-document 'requirements directory)
+          (with-temp-buffer
+            (insert-file-contents requirements)
+            (engdoc--set-keyword "ENGDOC_RELATED_DOCUMENTS"
+                                 "ENG-0001-PROJECT, ENG-00011-X")
+            (write-region nil nil requirements nil 'silent))
+          (engdoc-set-project-identity
+           directory '(:name "Renamed" :id "NEW-7"))
+          (should (equal (engdoc-read-keyword requirements "ENGDOC_PROJECT_ID")
+                         "NEW-7"))
+          (should (equal (engdoc-read-keyword requirements "ENGDOC_DOCUMENT_ID")
+                         "NEW-7-REQ"))
+          (should (equal (engdoc-read-keyword requirements
+                                              "ENGDOC_RELATED_DOCUMENTS")
+                         "NEW-7-PROJECT, ENG-00011-X"))
+          ;; Author is kept when the new identity omits it.
+          (should (equal (engdoc-read-keyword requirements "AUTHOR")
+                         "Engineering Team")))
+      (engdoc-test--cleanup directory))))
+
+(ert-deftest engdoc-rejects-invalid-project-id ()
+  (should-error (engdoc--validate-identity '(:name "X" :id "bad id"))
+                :type 'user-error))
+
+(ert-deftest engdoc-python-prefers-repository-venv ()
+  (let ((engdoc-python-interpreter nil)
+        (local (expand-file-name ".venv/bin/python" engdoc-directory)))
+    (when (file-executable-p local)
+      (should (equal (engdoc-python) local)))
+    (let ((engdoc-python-interpreter "/custom/python"))
+      (should (equal (engdoc-python) "/custom/python")))))
+
+(ert-deftest engdoc-process-failure-reports-output ()
+  (let ((err (should-error
+              (engdoc-run-process "sh" '("-c" "echo first; echo Unknown requirement REQ-X >&2; exit 3")
+                                  "Probe"))))
+    (should (string-match-p "Probe failed (exit status 3): Unknown requirement REQ-X"
+                            (error-message-string err)))))
+
 (provide 'engdoc-tests)
 ;;; engdoc-tests.el ends here

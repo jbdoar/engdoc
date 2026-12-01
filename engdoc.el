@@ -25,7 +25,8 @@
 
 (defcustom engdoc-python-interpreter nil
   "Python interpreter override for engdoc.
-When nil, use `python-shell-interpreter'."
+When nil, use the repository-local .venv/bin/python when it exists,
+otherwise `python-shell-interpreter'."
   :type '(choice (const :tag "Use Emacs Python" nil)
                  (file :tag "Python executable"))
   :group 'engdoc)
@@ -47,15 +48,19 @@ A project's .engdoc/formats directory is searched before these directories."
   :type '(repeat directory)
   :group 'engdoc)
 
-(defun engdoc-python ()
-  "Return the Python interpreter used by engdoc."
-  (or engdoc-python-interpreter
-      python-shell-interpreter))
-
 (defconst engdoc-directory
   (file-name-directory
    (or load-file-name buffer-file-name))
   "Root directory of the engdoc package.")
+
+(defun engdoc-python ()
+  "Return the Python interpreter used by engdoc.
+Prefer `engdoc-python-interpreter', then the repository-local virtual
+environment created by `make setup', then `python-shell-interpreter'."
+  (let ((local-python (expand-file-name ".venv/bin/python" engdoc-directory)))
+    (or engdoc-python-interpreter
+        (and (file-executable-p local-python) local-python)
+        python-shell-interpreter)))
 
 (defconst engdoc-documents-directory
   (expand-file-name "documents/" engdoc-directory)
@@ -386,21 +391,125 @@ Signal a user error when TYPE is not registered."
       (error "Exporter unavailable for %s: %s" type exporter))
     exporter))
 
-(defun engdoc-new-document (type directory)
-  "Create an engdoc document of TYPE in DIRECTORY."
+(defconst engdoc--identifier-regexp "\\`[A-Za-z0-9][A-Za-z0-9._-]*\\'"
+  "Pattern for controlled project and document identifiers.")
+
+(defun engdoc--validate-identity (identity)
+  "Signal a user error unless IDENTITY is usable.
+IDENTITY is a plist with :name, :id, and optional :author."
+  (let ((name (plist-get identity :name))
+        (id (plist-get identity :id)))
+    (when (or (null name) (string-empty-p (string-trim name)))
+      (user-error "Project name must not be empty"))
+    (unless (and id (string-match-p engdoc--identifier-regexp id))
+      (user-error "Invalid project ID %S; use letters, digits, ., _, or -"
+                  id))
+    identity))
+
+(defun engdoc-project-identity (directory)
+  "Return the identity plist recorded in DIRECTORY's project.org, or nil."
+  (let ((file (expand-file-name "project.org" directory)))
+    (when (file-exists-p file)
+      (list :name (engdoc-read-keyword file "ENGDOC_PROJECT_NAME")
+            :id (engdoc-read-keyword file "ENGDOC_PROJECT_ID")
+            :author (engdoc-read-keyword file "AUTHOR")))))
+
+(defun engdoc-read-project-identity (&optional defaults)
+  "Prompt for a project identity plist, offering DEFAULTS."
+  (let* ((name (read-string "Project name: " (plist-get defaults :name)))
+         (id (read-string "Project ID (e.g. ACME-0042): "
+                          (plist-get defaults :id)))
+         (author (read-string "Author / owner: "
+                              (or (plist-get defaults :author)
+                                  user-full-name))))
+    (engdoc--validate-identity
+     (list :name (string-trim name)
+           :id (string-trim id)
+           :author (and (not (string-empty-p (string-trim author)))
+                        (string-trim author))))))
+
+(defun engdoc--set-keyword (keyword value)
+  "Set Org KEYWORD to VALUE in the current buffer when the keyword exists."
+  (save-excursion
+    (goto-char (point-min))
+    (let ((case-fold-search t))
+      (when (re-search-forward
+             (format "^\\(#\\+%s:\\)[ \t]*\\(.*?\\)[ \t]*$" (regexp-quote keyword))
+             nil t)
+        (replace-match (concat (match-string 1) " " value) t t)))))
+
+(defun engdoc--get-keyword (keyword)
+  "Return Org KEYWORD's value in the current buffer, or nil."
+  (save-excursion
+    (goto-char (point-min))
+    (let ((case-fold-search t))
+      (when (re-search-forward
+             (format "^#\\+%s:[ \t]*\\(.*?\\)[ \t]*$" (regexp-quote keyword))
+             nil t)
+        (match-string-no-properties 1)))))
+
+(defun engdoc--replace-id-prefix (value old-id new-id)
+  "Replace OLD-ID prefixes with NEW-ID in each identifier of VALUE."
+  (if (or (null value) (null old-id) (string-empty-p old-id))
+      value
+    (replace-regexp-in-string
+     (concat "\\(?:^\\|\\(?:[ \t,]\\)\\)\\(" (regexp-quote old-id) "\\)\\(?:-\\|\\b\\)")
+     new-id value t t 1)))
+
+(defun engdoc--apply-identity-to-buffer (identity)
+  "Write IDENTITY into the controlled metadata of the current buffer.
+Document and related-document IDs that begin with the buffer's previous
+project ID are renamed to begin with the new project ID."
+  (let ((old-id (engdoc--get-keyword "ENGDOC_PROJECT_ID"))
+        (new-id (plist-get identity :id)))
+    (engdoc--set-keyword "ENGDOC_PROJECT_NAME" (plist-get identity :name))
+    (engdoc--set-keyword "ENGDOC_PROJECT_ID" new-id)
+    (when (plist-get identity :author)
+      (engdoc--set-keyword "AUTHOR" (plist-get identity :author)))
+    (dolist (keyword '("ENGDOC_DOCUMENT_ID" "ENGDOC_RELATED_DOCUMENTS"))
+      (let ((value (engdoc--get-keyword keyword)))
+        (when value
+          (engdoc--set-keyword
+           keyword (engdoc--replace-id-prefix value old-id new-id)))))))
+
+(defun engdoc--apply-identity-to-file (file identity)
+  "Write IDENTITY into FILE, keeping any visiting buffer consistent."
+  (let ((buffer (get-file-buffer file)))
+    (when (and buffer (buffer-modified-p buffer))
+      (user-error "Save or revert %s before changing project identity" file))
+    (if buffer
+        (with-current-buffer buffer
+          (unless (verify-visited-file-modtime buffer)
+            (revert-buffer t t t))
+          (engdoc--apply-identity-to-buffer identity)
+          (save-buffer))
+      (with-temp-buffer
+        (insert-file-contents file)
+        (engdoc--apply-identity-to-buffer identity)
+        (write-region nil nil file nil 'silent)))))
+
+(defun engdoc--interactive-identity (directory)
+  "Return DIRECTORY's project identity, prompting when it has none."
+  (or (engdoc-project-identity directory)
+      (engdoc-read-project-identity)))
+
+(defun engdoc-new-document (type directory &optional identity)
+  "Create an engdoc document of TYPE in DIRECTORY.
+IDENTITY is a plist of :name, :id, and :author written into the new
+document's metadata.  When nil, the identity in DIRECTORY's project.org is
+used if present; otherwise the template's placeholder identity is kept."
   (interactive
-   (list
-    (intern
-     (completing-read
-      "Document type: "
-      (engdoc--document-types)
-      nil t))
-    (read-directory-name "Project directory: " default-directory)))
+   (let* ((type (intern (completing-read "Document type: "
+                                         (engdoc--document-types) nil t)))
+          (directory (read-directory-name "Project directory: "
+                                          default-directory)))
+     (list type directory (engdoc--interactive-identity directory))))
 
   (let* ((filename (engdoc--document-get type :filename))
          (template (engdoc--document-get type :template))
          (source (expand-file-name template engdoc-documents-directory))
-         (destination (expand-file-name filename directory)))
+         (destination (expand-file-name filename directory))
+         (identity (or identity (engdoc-project-identity directory))))
 
     (when (file-exists-p destination)
       (user-error "%s already exists" destination))
@@ -408,7 +517,13 @@ Signal a user error when TYPE is not registered."
     (unless (file-exists-p source)
       (user-error "Template not found: %s" source))
 
+    (when identity
+      (engdoc--validate-identity identity))
+
     (copy-file source destination)
+
+    (when identity
+      (engdoc--apply-identity-to-file destination identity))
 
     (find-file destination)))
 
@@ -418,10 +533,13 @@ Signal a user error when TYPE is not registered."
   :type '(repeat string)
   :group 'engdoc)
 
-(defun engdoc-init (directory)
-  "Initialize an engineering project in DIRECTORY."
+(defun engdoc-init (directory &optional identity)
+  "Initialize an engineering project in DIRECTORY.
+IDENTITY is a plist of :name, :id, and :author for project.org; it is
+prompted for interactively."
   (interactive
-   (list (read-directory-name "Project directory: ")))
+   (list (read-directory-name "Project directory: ")
+         (engdoc-read-project-identity)))
 
   (make-directory directory t)
 
@@ -429,18 +547,46 @@ Signal a user error when TYPE is not registered."
     (make-directory
      (expand-file-name name directory) t))
 
-  (engdoc-new-document 'project directory)
+  (engdoc-new-document 'project directory identity)
 
   (message "Initialized project: %s" directory))
 
 (defun engdoc-add-document (type directory)
-  "Add a document of TYPE to an engdoc project DIRECTORY."
+  "Add a document of TYPE to an engdoc project DIRECTORY.
+The new document inherits the project identity from project.org."
   (interactive
    (list
     (intern (completing-read "Document type: "
                              (engdoc--document-types) nil t))
     (read-directory-name "Project directory: " default-directory)))
-  (engdoc-new-document type directory))
+  (engdoc-new-document type directory
+                       (if (called-interactively-p 'any)
+                           (engdoc--interactive-identity directory)
+                         (engdoc-project-identity directory))))
+
+(defun engdoc-set-project-identity (directory identity)
+  "Rewrite the project identity of every engdoc document in DIRECTORY.
+IDENTITY is a plist of :name, :id, and :author.  Document IDs and related
+document IDs that begin with each file's previous project ID are renamed
+to begin with the new ID, so the project set stays consistent."
+  (interactive
+   (let ((directory (read-directory-name "Project directory: "
+                                         default-directory)))
+     (list directory
+           (engdoc-read-project-identity
+            (engdoc-project-identity directory)))))
+  (engdoc--validate-identity identity)
+  (let ((updated nil))
+    (dolist (entry engdoc-document-types)
+      (let ((file (expand-file-name (plist-get (cdr entry) :filename)
+                                    directory)))
+        (when (file-exists-p file)
+          (engdoc--apply-identity-to-file file identity)
+          (push (file-name-nondirectory file) updated))))
+    (unless updated
+      (user-error "No engdoc documents found in %s" directory))
+    (message "Updated project identity in: %s"
+             (string-join (nreverse updated) ", "))))
 
 (defun engdoc-export (&optional directory)
   "Export all registered documents found in DIRECTORY."
@@ -539,17 +685,48 @@ Signal a user error when TYPE is not registered."
 
 (defun engdoc-batch-export ()
   "Export the project named by ENGDOC_PROJECT_DIRECTORY in batch Emacs.
-Use the repository-local virtual environment when it exists and no explicit
-`engdoc-python-interpreter' has been configured."
-  (let ((directory (getenv "ENGDOC_PROJECT_DIRECTORY"))
-        (local-python (expand-file-name ".venv/bin/python" engdoc-directory)))
-    (unless (and directory (not (string-empty-p directory)))
-      (error "ENGDOC_PROJECT_DIRECTORY is not set"))
-    (when (and (null engdoc-python-interpreter)
-               (file-executable-p local-python))
-      (setq engdoc-python-interpreter local-python))
-    (engdoc-check-setup)
-    (engdoc-export directory)))
+Report failures as a concise message and a nonzero exit status rather
+than a Lisp backtrace."
+  (let ((directory (getenv "ENGDOC_PROJECT_DIRECTORY")))
+    (condition-case err
+        (progn
+          (unless (and directory (not (string-empty-p directory)))
+            (error "ENGDOC_PROJECT_DIRECTORY is not set"))
+          (engdoc-check-setup)
+          (engdoc-export directory))
+      (error
+       (message "engdoc: %s" (error-message-string err))
+       (kill-emacs 1)))))
+
+(defun engdoc-batch-init ()
+  "Create a project in batch Emacs from environment variables.
+ENGDOC_PROJECT_DIRECTORY, ENGDOC_PROJECT_NAME, and ENGDOC_PROJECT_ID are
+required; ENGDOC_AUTHOR is optional.  ENGDOC_DOCUMENTS lists additional
+space-separated document types to add after project.org."
+  (condition-case err
+      (let* ((directory (getenv "ENGDOC_PROJECT_DIRECTORY"))
+             (author (getenv "ENGDOC_AUTHOR"))
+             (identity (list :name (getenv "ENGDOC_PROJECT_NAME")
+                             :id (getenv "ENGDOC_PROJECT_ID")
+                             :author (and author (not (string-empty-p author))
+                                          author)))
+             (types (mapcar #'intern
+                            (split-string (or (getenv "ENGDOC_DOCUMENTS") "")))))
+        (unless (and directory (not (string-empty-p directory)))
+          (error "ENGDOC_PROJECT_DIRECTORY is not set"))
+        (when (file-exists-p (expand-file-name "project.org" directory))
+          (error "%s already contains project.org" directory))
+        (engdoc--validate-identity identity)
+        (dolist (type types)
+          (engdoc--document-entry type))
+        (engdoc-init directory identity)
+        (dolist (type types)
+          (engdoc-new-document type directory identity))
+        (message "Created %s with: project %s"
+                 directory (mapconcat #'symbol-name types " ")))
+    (error
+     (message "engdoc: %s" (error-message-string err))
+     (kill-emacs 1))))
 
 (defun engdoc-export-directory (file)
   "Return the exports directory for FILE, creating it if necessary."
@@ -579,11 +756,22 @@ DESCRIPTION identifies the operation in the shared export log."
     (engdoc--log "\n%s\nCommand: %s %s\n"
                  description program
                  (mapconcat #'shell-quote-argument args " "))
-    (let ((status (apply #'process-file program nil log-buffer nil args)))
+    (let* ((start (with-current-buffer log-buffer (point-max)))
+           (status (apply #'process-file program nil log-buffer nil args)))
       (unless (and (integerp status) (zerop status))
-        (display-buffer log-buffer)
-        (error "%s failed (exit status %s); see *engdoc-export*"
-               description status)))))
+        (let ((output (string-trim
+                       (with-current-buffer log-buffer
+                         (buffer-substring-no-properties start (point-max))))))
+          (if noninteractive
+              ;; Batch sessions have no buffer to inspect; show the output.
+              (unless (string-empty-p output)
+                (message "%s" output))
+            (display-buffer log-buffer))
+          (error "%s failed (exit status %s)%s"
+                 description status
+                 (if (string-empty-p output)
+                     ""
+                   (concat ": " (car (last (split-string output "\n" t)))))))))))
 
 (defun engdoc-run-python (script args &optional description)
   "Run Python SCRIPT with ARGS, using the configured interpreter."
