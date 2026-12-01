@@ -38,9 +38,9 @@ Load `engdoc.el` from Emacs. For example:
 (require 'engdoc)
 ```
 
-If the desired Python is not Emacs's `python-shell-interpreter`, customize
-`engdoc-python-interpreter`; a typical repository-local value is
-`/path/to/engdoc/.venv/bin/python`.
+engdoc uses the repository-local `.venv/bin/python` automatically when it
+exists, in both interactive and batch Emacs. To use a different Python,
+customize `engdoc-python-interpreter`.
 
 Run `M-x engdoc-check-setup` to verify registrations, templates, exporters,
 Python, and required Python modules.
@@ -48,9 +48,14 @@ Python, and required Python modules.
 ## Workflow
 
 - `M-x engdoc-init` creates a project directory, standard subdirectories, and
-  `project.org`.
+  `project.org`. It prompts for the project name, project ID, and author and
+  writes them into the document metadata.
 - `M-x engdoc-add-document` adds any registered document type to an existing
-  project.
+  project. The new document inherits the identity in `project.org`, and its
+  document ID is derived from the project ID (for example `ACME-0042-REQ`).
+- `M-x engdoc-set-project-identity` renames the project name, ID, and author
+  across every document in a project, including document IDs and related
+  document references that begin with the old project ID.
 - `M-x engdoc-new-document` creates one selected document without initializing
   the surrounding project structure.
 - `M-x engdoc-export` exports every recognized document in a directory.
@@ -58,8 +63,13 @@ Python, and required Python modules.
 The same pipeline is available without an interactive Emacs session:
 
 ```sh
+make new PROJECT=/path/to/engineering-project NAME="Widget Line" \
+    ID=ACME-0042 AUTHOR="Engineering Team" DOCS="requirements design risk"
 make export PROJECT=/path/to/engineering-project
 ```
+
+Batch export failures print the failing step's output and exit nonzero.
+Interactive failures display the `*engdoc-export*` log buffer.
 
 Generated files are written beneath the project's `exports/` directory. The
 templates document their Org headings, properties, and editing conventions.
