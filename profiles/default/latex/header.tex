@@ -1,2 +1,8 @@
 % Default engdoc LaTeX profile.
 % Intentionally neutral: add company-specific styling in a separate profile.
+
+% Latin Modern text fonts lack some symbols common in engineering criteria;
+% typeset them from the math font so they render under any LaTeX engine.
+\usepackage{newunicodechar}
+\newunicodechar{≤}{\ensuremath{\leq}}
+\newunicodechar{≥}{\ensuremath{\geq}}

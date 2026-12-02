@@ -8,39 +8,66 @@
 #+ENGDOC_ISSUE_DATE:
 #+ENGDOC_RELATED_DOCUMENTS:
 #+STARTUP: overview
-#+OPTIONS: toc:2 num:t
+#+OPTIONS: toc:2 num:t tags:nil
+#+COLUMNS: %14CUSTOM_ID(ID) %40ITEM(Procedure) %24METHOD(Method) %60ACCEPTANCE_CRITERIA(Acceptance Criteria)
 
 # PURPOSE
 #   Define controlled acceptance procedures and their objective criteria.
 #
 # RECORD PRESERVATION
 #   acceptance.org and exports/ are controlled procedure sources/templates.
-#   Generated acceptance.xlsx contains blank execution sheets and is replaced
-#   on export. Before execution, save a uniquely named copy beneath records/.
+#   Generated fat.xlsx and sat.xlsx are blank checklists, replaced on every
+#   export. Before execution, save a uniquely named copy beneath records/.
 #   Never store completed results or evidence in exports/.
 #
 # PROCEDURE FORMAT
-#   ** Descriptive procedure title
+#   ** Descriptive procedure title                         :FAT:SAT:
 #   :PROPERTIES:
 #   :CUSTOM_ID: ATP-SYS-001
 #   :STATUS: DRAFT
 #   :OWNER: Test Engineering
-#   :STAGES: FAT SAT
 #   :REQUIREMENTS: REQ-SYS-001
 #   :DESIGN_ITEMS: DES-SYS-001
 #   :EQUIPMENT: EQ-DMM-001
+#   :METHOD: Functional Test
 #   :ACCEPTANCE_CRITERIA: The startup sequence completes within 30 seconds.
 #   :END:
 #
 #   Describe setup, preconditions, test actions, measurements, and evidence.
 #
 # STATUS: DRAFT, REVIEW, APPROVED, or RETIRED.
-# STAGES: FAT, SAT, and/or COMMISSIONING.
+# STAGE TAGS: :FAT: and/or :SAT: on the procedure heading select the
+#   checklists it appears in.  In each checklist the ID takes the stage
+#   prefix: ATP-SYS-001 is recorded as FAT-SYS-001 and/or SAT-SYS-001.  Tags are inherited, so a
+#   tag on a section heading applies to every procedure beneath it
+#   (C-c C-q sets tags).  Every procedure needs at least one stage.
+# METHOD (optional): for example Inspection, Functional Test, Measurement,
+#   Analysis, or Documentation Review.
+#
+# COLUMN VIEW
+#   C-c C-x C-c (org-columns) shows every procedure's ID, method, and
+#   criteria as an editable table over the outline; q leaves it.
+#   The #+COLUMNS line above selects the columns.
+#
+# SIMPLE CHECKS
+#   A procedure with no body text and no subheadings is a simple check: its
+#   title, METHOD, and ACCEPTANCE_CRITERIA say everything.  In PDF and HTML,
+#   consecutive simple checks under one heading render as a single table
+#   (ID | Check | Method | Acceptance Criteria).  Give a procedure body text
+#   when it needs setup or steps; it then renders as its own section.
+#   The body, including any subsections, appears on the Procedures sheet of
+#   each checklist workbook, linked from the procedure's checklist row.
 #
 # EXPORTS
-#   exports/acceptance.pdf
+#   exports/fat.xlsx            Factory acceptance checklist (shared record).
+#   exports/sat.xlsx            Site acceptance checklist (shared record).
+#   exports/acceptance.pdf      Internal review copy of the procedures.
 #   exports/acceptance.tex
-#   exports/acceptance.xlsx
+#
+# SYSTEM IDENTIFICATION
+#   A table named system-identification (#+NAME: system-identification)
+#   supplies the label/value fields at the top of each checklist.
+#   #+ENGDOC_SUPPLIER and #+ENGDOC_CUSTOMER name the signature lines.
 
 * Document Information
 
@@ -55,15 +82,15 @@ clear disposition and approval before acceptance.
 
 * Functional Acceptance
 
-** Startup sequence test
+** Startup sequence test :FAT:SAT:
 :PROPERTIES:
 :CUSTOM_ID: ATP-SYS-001
 :STATUS: DRAFT
 :OWNER: Test Engineering
-:STAGES: FAT SAT
 :REQUIREMENTS: REQ-SYS-001
 :DESIGN_ITEMS: DES-SYS-001
 :EQUIPMENT: EQ-DMM-001
+:METHOD: Functional Test
 :ACCEPTANCE_CRITERIA: The system completes startup within 30 seconds without faults.
 :END:
 
@@ -73,15 +100,15 @@ evidence.
 
 * Installation Acceptance
 
-** Installation conformance inspection
+** Installation conformance inspection :SAT:
 :PROPERTIES:
 :CUSTOM_ID: ATP-INST-001
 :STATUS: DRAFT
 :OWNER: Field Engineering
-:STAGES: SAT
 :REQUIREMENTS: REQ-INST-001
 :DESIGN_ITEMS: DES-ELEC-001
 :EQUIPMENT: EQ-DMM-001
+:METHOD: Inspection
 :ACCEPTANCE_CRITERIA: All installed interfaces conform to approved drawings and are labeled.
 :END:
 
@@ -90,15 +117,15 @@ approved installation package. Record discrepancies and photographic evidence.
 
 * Performance Acceptance
 
-** Performance verification
+** Performance verification :FAT:SAT:
 :PROPERTIES:
 :CUSTOM_ID: ATP-PERF-001
 :STATUS: DRAFT
 :OWNER: Test Engineering
-:STAGES: FAT SAT
 :REQUIREMENTS: REQ-PERF-001
 :DESIGN_ITEMS: DES-MECH-001
 :EQUIPMENT: EQ-DMM-001 EQ-DIM-001
+:METHOD: Measurement
 :ACCEPTANCE_CRITERIA: Measured performance satisfies every specified limit.
 :END:
 

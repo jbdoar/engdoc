@@ -73,8 +73,10 @@ Interactive failures display the `*engdoc-export*` log buffer.
 
 Generated files are written beneath the project's `exports/` directory. The
 templates document their Org headings, properties, and editing conventions.
-Generated acceptance checklists are blank execution templates; preserve
-completed records outside `exports/` before re-exporting.
+The acceptance document exports the shared FAT and SAT checklists
+(`fat.xlsx`, `sat.xlsx`); stage tags on its headings decide which checklist
+each procedure appears in. Generated checklists are blank execution
+templates; preserve completed records outside `exports/` before re-exporting.
 
 Exports are transactional per document type. A complete new artifact set is
 built and checked in a staging directory before existing outputs are replaced;
@@ -100,13 +102,27 @@ Project and document IDs are stable identifiers. Status is one of `DRAFT`,
 `REVIEW`, `RELEASED`, or `OBSOLETE`; released documents require an ISO
 `YYYY-MM-DD` issue date. Related document IDs may be space- or comma-separated.
 
+## PDF and HTML rendering
+
+Every heading with a `CUSTOM_ID` is a controlled item. Org does not export
+property drawers, so PDF and HTML exports insert a summary table beneath each
+controlled item showing its ID followed by its non-empty properties (status,
+owner, stages, acceptance criteria, trace links, and so on) in drawer order.
+Properties listed in `engdoc-hidden-item-properties` are omitted.
+
+PDFs are compiled with XeLaTeX by default (`engdoc-latex-compiler`), so
+Unicode such as `°`, `±`, `×`, `≤`, and `≥` in engineering text needs no
+special handling. A profile may select another engine with `latex_compiler`
+in `profile.json`.
+
 ## Profiles and external formats
 
 Presentation and external data contracts are independent. Set a presentation
 profile with `#+ENGDOC_PROFILE: name`; it may supply a LaTeX header, branding,
 and document styling without changing engineering content. Profiles are loaded
 from a project's `.engdoc/profiles/` directory first, then from directories in
-`engdoc-profile-directories`. The built-in `default` profile preserves the
+`ENGDOC_PROFILE_PATH` and `engdoc-profile-directories`. Trusted (non-project)
+profiles may also supply a LaTeX class and Org export filters. The built-in `default` profile preserves the
 neutral repository styling.
 
 Machine-facing outputs use format adapters. For example,

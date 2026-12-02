@@ -18,6 +18,7 @@
 (require 'json)
 
 (defvar org-latex-compiler)
+(defvar org-latex-classes)
 
 (defgroup engdoc nil
   "Engineering documentation and project tooling."
@@ -36,7 +37,9 @@ otherwise `python-shell-interpreter'."
                                       (or load-file-name buffer-file-name))))
   "Directories containing named engdoc presentation profiles.
 Each profile is a directory containing profile.json.  A project's
-.engdoc/profiles directory is searched before these directories."
+.engdoc/profiles directory is searched first, then the directories
+listed in the ENGDOC_PROFILE_PATH environment variable, then these.
+Only profiles found outside the project may load Emacs Lisp."
   :type '(repeat directory)
   :group 'engdoc)
 
@@ -84,12 +87,19 @@ environment created by `make setup', then `python-shell-interpreter'."
 (defvar engdoc--export-latex-header nil
   "Dynamically bound profile header inserted into a LaTeX export copy.")
 
+(defvar engdoc--export-latex-class nil
+  "Dynamically bound profile LaTeX class name for an export copy.")
+
 (defun engdoc-insert-profile-latex-header (backend)
   "Insert the selected profile header when BACKEND is LaTeX-derived."
-  (when (and engdoc--export-latex-header
-             (org-export-derived-backend-p backend 'latex))
+  (when (org-export-derived-backend-p backend 'latex)
     (goto-char (point-min))
-    (insert "#+LATEX_HEADER: " engdoc--export-latex-header "\n")))
+    (when engdoc--export-latex-class
+      (insert "#+LATEX_CLASS: " engdoc--export-latex-class "\n"))
+    (when engdoc--export-latex-header
+      ;; One keyword per line: a keyword's value ends at the newline.
+      (dolist (line (split-string engdoc--export-latex-header "\n" t))
+        (insert "#+LATEX_HEADER: " line "\n")))))
 
 (defun engdoc-read-keyword (file keyword &optional default)
   "Read Org KEYWORD from FILE, returning DEFAULT when it is absent or empty."
@@ -123,13 +133,30 @@ MARKER must exist in the selected directory."
       (error "Unknown engdoc %s: %s" category name))
     (expand-file-name name directory)))
 
+(defun engdoc--profile-search-directories ()
+  "Return the non-project directories searched for named profiles.
+Directories in ENGDOC_PROFILE_PATH come before `engdoc-profile-directories'."
+  (append (mapcar #'expand-file-name
+                  (split-string (or (getenv "ENGDOC_PROFILE_PATH") "")
+                                path-separator t))
+          engdoc-profile-directories))
+
 (defun engdoc-profile (file)
-  "Return the resolved presentation profile for FILE."
+  "Return the resolved presentation profile for FILE.
+The result is a plist with :name, :directory, and :trusted.  A profile
+is trusted when it comes from `engdoc--profile-search-directories'
+rather than from the project's own .engdoc/profiles directory."
   (let* ((name (engdoc-read-keyword file "ENGDOC_PROFILE" "default"))
          (directory (engdoc--named-resource-directory
-                     file "profiles" name engdoc-profile-directories
-                     "profile.json")))
-    (list :name name :directory directory)))
+                     file "profiles" name (engdoc--profile-search-directories)
+                     "profile.json"))
+         (project-profiles (file-name-as-directory
+                            (expand-file-name
+                             ".engdoc/profiles"
+                             (file-name-directory (expand-file-name file))))))
+    (list :name name :directory directory
+          :trusted (not (string-prefix-p project-profiles
+                                         (file-name-as-directory directory))))))
 
 (defun engdoc--profile-data (file)
   "Return FILE's resolved profile together with its parsed manifest."
@@ -177,11 +204,20 @@ MARKER must exist in the selected directory."
                         (engdoc--latex-command-value value)) lines))))
     (string-join (nreverse lines) "\n")))
 
+(defcustom engdoc-latex-compiler "xelatex"
+  "LaTeX compiler used for PDF exports unless a profile selects another.
+XeLaTeX handles Unicode in engineering text (for example, the
+characters \u2265, \u00b0, and \u00d7) without extra configuration."
+  :type '(choice (const "xelatex") (const "lualatex") (const "pdflatex")
+                 string)
+  :group 'engdoc)
+
 (defun engdoc--profile-compiler (file)
-  "Return the LaTeX compiler selected by FILE's profile."
+  "Return the LaTeX compiler selected by FILE's profile.
+Fall back to `engdoc-latex-compiler'."
   (or (alist-get 'latex_compiler
                  (plist-get (engdoc--profile-data file) :data))
-      org-latex-compiler))
+      engdoc-latex-compiler))
 
 (defun engdoc--profile-process-environment (file)
   "Return a process environment with FILE's profile TeX paths applied."
@@ -195,6 +231,71 @@ MARKER must exist in the selected directory."
                                  (char-to-string path-separator)
                                path-separator))))
     (cons (concat "TEXINPUTS=" value) process-environment)))
+
+(defun engdoc--profile-latex-class (file)
+  "Return FILE's profile LaTeX class as (NAME . ORG-CLASS-ENTRY), or nil.
+The profile's latex_class object names the class and gives its
+documentclass line; sectioning commands are those of Org's article class."
+  (let ((class (alist-get 'latex_class
+                          (plist-get (engdoc--profile-data file) :data))))
+    (when class
+      (let ((name (alist-get 'name class))
+            (header (alist-get 'header class)))
+        (unless (and (stringp name) (stringp header))
+          (error "Profile latex_class needs string name and header"))
+        (cons name
+              (cons name (cons header
+                               (cddr (or (assoc "article" org-latex-classes)
+                                         (error "Org has no article class"))))))))))
+
+(defun engdoc--profile-export-filters (file)
+  "Load FILE's profile Emacs Lisp and return its LaTeX export filters.
+The result is a list of (VARIABLE . FUNCTIONS) pairs, where VARIABLE is
+an `org-export-filter-NAME-functions' symbol.  Only trusted profiles may
+name emacs_lisp files; see `engdoc-profile'."
+  (let* ((profile (engdoc--profile-data file))
+         (directory (plist-get profile :directory))
+         (data (plist-get profile :data))
+         (lisp (alist-get 'emacs_lisp data))
+         (filters (alist-get 'export_filters data)))
+    (when (and lisp (not (plist-get profile :trusted)))
+      (error "Project profile %s may not load Emacs Lisp; install it in \
+ENGDOC_PROFILE_PATH or `engdoc-profile-directories'"
+             (plist-get profile :name)))
+    (dolist (relative (if (stringp lisp) (list lisp) lisp))
+      (let ((path (expand-file-name relative directory)))
+        (unless (file-regular-p path)
+          (error "Profile Emacs Lisp does not exist: %s" path))
+        (load path nil t)))
+    (mapcar
+     (lambda (entry)
+       (let ((variable (intern (format "org-export-filter-%s-functions"
+                                       (car entry))))
+             (functions (mapcar #'intern
+                                (if (stringp (cdr entry))
+                                    (list (cdr entry))
+                                  (cdr entry)))))
+         (unless (boundp variable)
+           (error "Unknown Org export filter in profile: %s" (car entry)))
+         (dolist (function functions)
+           (unless (fboundp function)
+             (error "Profile export filter is not defined: %s" function)))
+         (cons variable functions)))
+     filters)))
+
+(defun engdoc--call-with-export-filters (filters thunk)
+  "Call THUNK with FILTERS added to their Org export filter variables.
+FILTERS is a list as returned by `engdoc--profile-export-filters'.
+Functions already present (for example, enabled globally) are not added
+again, so no filter runs twice."
+  (cl-progv (mapcar #'car filters)
+      (mapcar (lambda (filter)
+                (let ((current (symbol-value (car filter))))
+                  (append current
+                          (seq-remove (lambda (f) (memq f current))
+                                      (cdr filter)))))
+              filters)
+    (funcall thunk)))
 
 (defun engdoc-format-arguments (file format-kind format-name)
   "Return CLI arguments resolving FORMAT-KIND and FORMAT-NAME for FILE."
@@ -237,8 +338,194 @@ MARKER must exist in the selected directory."
         (let ((value (cdr (assoc (car field) engdoc--export-metadata))))
           (when (and value (not (string-empty-p value)))
             (insert (format "| %s | %s |\n"
-                            (cdr field) (engdoc--org-table-value value)))))
-      (insert "\n")))))
+                            (cdr field) (engdoc--org-table-value value))))))
+      (insert "\n"))))
+
+(defcustom engdoc-hidden-item-properties '("VISIBILITY" "CHECKLIST")
+  "Property names never rendered in a controlled item's export summary."
+  :type '(repeat string)
+  :group 'engdoc)
+
+(defun engdoc--property-label (name)
+  "Return a readable label for property NAME, such as Acceptance Criteria."
+  (if (string= name "CUSTOM_ID")
+      "ID"
+    (mapconcat (lambda (word)
+                 (if (member word '("ID" "PN" "MPN" "QTY" "UPH"))
+                     word
+                   (capitalize word)))
+               (split-string name "_" t)
+               " ")))
+
+(defun engdoc--item-properties ()
+  "Return the current heading's drawer properties as an ordered alist.
+Return nil when the heading has no property drawer."
+  (save-excursion
+    (org-back-to-heading t)
+    (let ((limit (save-excursion (outline-next-heading) (point)))
+          (properties nil))
+      (when (re-search-forward "^[ \t]*:PROPERTIES:[ \t]*$" limit t)
+        (forward-line)
+        (while (and (< (point) limit)
+                    (not (looking-at-p "^[ \t]*:END:[ \t]*$")))
+          (when (looking-at "^[ \t]*:\\([^:+ \t\n]+\\)\\+?:[ \t]*\\(.*?\\)[ \t]*$")
+            (push (cons (upcase (match-string-no-properties 1))
+                        (match-string-no-properties 2))
+                  properties))
+          (forward-line)))
+      (nreverse properties))))
+
+(defun engdoc--item-summary-table (properties &optional hidden)
+  "Return Org table text summarizing controlled item PROPERTIES.
+Properties named in HIDDEN or `engdoc-hidden-item-properties' are omitted."
+  (let* ((id (cdr (assoc "CUSTOM_ID" properties)))
+         (rows (cons (cons "CUSTOM_ID" id)
+                     (seq-remove
+                      (lambda (pair)
+                        (or (string= (car pair) "CUSTOM_ID")
+                            (string-empty-p (cdr pair))
+                            (member (car pair) hidden)
+                            (member (car pair) engdoc-hidden-item-properties)))
+                      properties))))
+    (concat
+     "\n#+ATTR_LATEX: :align >{\\raggedright\\arraybackslash}p{0.31\\linewidth}"
+     ">{\\raggedright\\arraybackslash}p{0.61\\linewidth}\n"
+     "#+ATTR_HTML: :class engdoc-item\n"
+     "|-\n"
+     (mapconcat (lambda (pair)
+                  (format "| *%s* | %s |\n"
+                          (engdoc--property-label (car pair))
+                          (engdoc--org-table-value (cdr pair))))
+                rows "")
+     "|-\n\n")))
+
+(defvar engdoc-document-types)
+
+(defvar engdoc--export-compact-items nil
+  "Dynamically bound compact-table layout for the document being exported.
+See the :compact-items key in `engdoc-document-types'.")
+
+(defun engdoc--compact-layout (file)
+  "Return the :compact-items layout registered for FILE's document type."
+  (let ((name (file-name-nondirectory file)))
+    (plist-get (cdr (seq-find (lambda (entry)
+                                (equal (plist-get (cdr entry) :filename) name))
+                              engdoc-document-types))
+               :compact-items)))
+
+(defun engdoc--simple-item-p ()
+  "Return non-nil when the heading at point is a simple controlled item.
+A simple item has a CUSTOM_ID, no subheadings, and no body text apart
+from its drawers, blank lines, and comments."
+  (save-excursion
+    (org-back-to-heading t)
+    (let ((level (org-outline-level))
+          (end (save-excursion (outline-next-heading) (point))))
+      (and (assoc "CUSTOM_ID" (engdoc--item-properties))
+           (not (save-excursion
+                  (end-of-line)
+                  (and (re-search-forward org-outline-regexp-bol nil t)
+                       (> (org-outline-level) level))))
+           (progn
+             (org-end-of-meta-data t)
+             (string-match-p
+              "\\`\\(?:[ \t]*\\(?:#\\(?:[ \t].*\\)?\\)?\n\\)*[ \t]*\\'"
+              (buffer-substring-no-properties (min (point) end) end)))))))
+
+(defun engdoc--compact-table (items layout)
+  "Return Org text rendering simple ITEMS as one table according to LAYOUT.
+ITEMS is a list of (TITLE . PROPERTIES).  LAYOUT is a plist: :title is
+the title column label and :columns lists properties shown as columns
+when any item sets them.  LAYOUT's :hide lists properties left out of
+detailed items' summaries."
+  (let* ((value (lambda (item name) (or (cdr (assoc name (cdr item))) "")))
+         (columns (seq-filter
+                   (lambda (name)
+                     (seq-some (lambda (item)
+                                 (not (string-empty-p (funcall value item name))))
+                               items))
+                   (plist-get layout :columns)))
+         (weights (mapcar (lambda (name)
+                            (if (string= name "ACCEPTANCE_CRITERIA") 1.5 1.0))
+                          columns))
+         (total (apply #'+ 0.0 weights))
+         ;; The p-column widths plus cell padding span the full line.
+         (widths (append (list 0.15 0.25)
+                         (mapcar (lambda (w) (* 0.50 (/ w (max total 1.0))))
+                                 weights)))
+         (row (lambda (cells)
+                (concat "| " (mapconcat #'engdoc--org-table-value cells " | ")
+                        " |\n"))))
+    (concat
+     "#+ATTR_LATEX: :align "
+     (mapconcat (lambda (w)
+                  (format ">{\\raggedright\\arraybackslash}p{%.2f\\linewidth}" w))
+                widths "")
+     "\n#+ATTR_HTML: :class engdoc-items\n"
+     (funcall row (append (list "ID" (or (plist-get layout :title) "Item"))
+                          (mapcar #'engdoc--property-label columns)))
+     "|-\n"
+     (mapconcat
+      (lambda (item)
+        (funcall row (append (list (funcall value item "CUSTOM_ID") (car item))
+                             (mapcar (lambda (name) (funcall value item name))
+                                     columns))))
+      items "")
+     "\n")))
+
+(defun engdoc--compact-simple-items (layout)
+  "Replace runs of sibling simple items with tables according to LAYOUT.
+Return non-nil when any table was inserted."
+  (let ((found nil))
+    (goto-char (point-min))
+    (while (re-search-forward org-outline-regexp-bol nil t)
+      (beginning-of-line)
+      (if (not (engdoc--simple-item-p))
+          (end-of-line)
+        (let ((start (point))
+              (level (org-outline-level))
+              (end nil)
+              (items nil))
+          (while (not end)
+            (push (cons (org-get-heading t t t t) (engdoc--item-properties))
+                  items)
+            (end-of-line)
+            (cond ((not (re-search-forward org-outline-regexp-bol nil t))
+                   (setq end (point-max)))
+                  ((progn (beginning-of-line)
+                          (not (and (= (org-outline-level) level)
+                                    (engdoc--simple-item-p))))
+                   (setq end (point)))))
+          (delete-region start end)
+          (goto-char start)
+          (insert (engdoc--compact-table (nreverse items) layout))
+          (setq found t))))
+    found))
+
+(defun engdoc-insert-item-summaries (_backend)
+  "Render each controlled item's properties in an Org export copy.
+A controlled item is a heading whose property drawer has a CUSTOM_ID.
+Property drawers are not exported, so their identifiers, criteria, and
+trace links are inserted as a visible table beneath the heading.  When
+the document type registers a :compact-items layout, runs of simple
+items are first rendered together as one table instead."
+  (let ((found (and engdoc--export-compact-items
+                    (engdoc--compact-simple-items engdoc--export-compact-items))))
+    (goto-char (point-max))
+    (while (re-search-backward org-heading-regexp nil t)
+      (let ((properties (engdoc--item-properties)))
+        (when (assoc "CUSTOM_ID" properties)
+          (setq found t)
+          (save-excursion
+            (org-end-of-meta-data t)
+            (unless (bolp) (insert "\n"))
+            (insert (engdoc--item-summary-table
+                     properties
+                     (plist-get engdoc--export-compact-items :hide)))))))
+    (when found
+      ;; Column specifications use array's >{...} syntax.
+      (goto-char (point-min))
+      (insert "#+LATEX_HEADER: \\usepackage{array}\n"))))
 
 (defun engdoc-export-org-pdf (file staging-directory basename)
   "Export Org FILE to BASENAME.tex and BASENAME.pdf in STAGING-DIRECTORY.
@@ -249,15 +536,26 @@ Return a list containing the absolute TeX and PDF filenames."
          (pdf-file (expand-file-name (concat basename ".pdf")
                                      staging-directory))
          (engdoc--export-metadata (engdoc-read-metadata file))
+         (engdoc--export-compact-items (engdoc--compact-layout file))
          (engdoc--export-latex-header (engdoc--profile-latex-header file))
+         (class (engdoc--profile-latex-class file))
+         (engdoc--export-latex-class (car class))
+         (org-latex-classes (if class
+                                (cons (cdr class) org-latex-classes)
+                              org-latex-classes))
+         (filters (engdoc--profile-export-filters file))
          (org-latex-compiler (engdoc--profile-compiler file))
          (process-environment (engdoc--profile-process-environment file))
          (org-export-before-processing-functions
           (append (list #'engdoc-insert-profile-latex-header
+                        #'engdoc-insert-item-summaries
                         #'engdoc-insert-export-metadata)
                   org-export-before-processing-functions)))
-    (with-current-buffer (find-file-noselect file)
-      (org-export-to-file 'latex tex-file))
+    (engdoc--call-with-export-filters
+     filters
+     (lambda ()
+       (with-current-buffer (find-file-noselect file)
+         (org-export-to-file 'latex tex-file))))
     (let ((default-directory staging-directory))
       (org-latex-compile tex-file))
     (engdoc-verify-outputs (list tex-file pdf-file))
@@ -267,9 +565,11 @@ Return a list containing the absolute TeX and PDF filenames."
   "Export Org FILE to standalone HTML OUTPUT with document metadata."
   (require 'ox-html)
   (let ((engdoc--export-metadata (engdoc-read-metadata file))
+        (engdoc--export-compact-items (engdoc--compact-layout file))
         (org-export-before-processing-functions
-         (cons #'engdoc-insert-export-metadata
-               org-export-before-processing-functions))
+         (append (list #'engdoc-insert-item-summaries
+                       #'engdoc-insert-export-metadata)
+                 org-export-before-processing-functions))
         (org-export-with-toc t)
         (org-export-with-section-numbers t)
         (org-html-htmlize-output-type nil)
@@ -295,8 +595,7 @@ Return a list containing the absolute TeX and PDF filenames."
      :template "requirements/template.org"
      :module "engdoc-requirements"
      :exporter engdoc-requirements-export
-     :outputs ("requirements.tex" "requirements.pdf" "requirements.xlsx"
-               "fat.xlsx" "sat.xlsx")
+     :outputs ("requirements.tex" "requirements.pdf" "requirements.xlsx")
      :python-dependencies ("openpyxl"))
     (design
      :filename "design.org"
@@ -312,7 +611,10 @@ Return a list containing the absolute TeX and PDF filenames."
      :template "acceptance/template.org"
      :module "engdoc-acceptance"
      :exporter engdoc-acceptance-export
-     :outputs ("acceptance.tex" "acceptance.pdf" "acceptance.xlsx")
+     :compact-items (:title "Check"
+                     :columns ("METHOD" "ACCEPTANCE_CRITERIA")
+                     :hide ("STATUS" "OWNER"))
+     :outputs ("acceptance.tex" "acceptance.pdf" "fat.xlsx" "sat.xlsx")
      :python-dependencies ("openpyxl"))
     (calibration
      :filename "calibration.org"
