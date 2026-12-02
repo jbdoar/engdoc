@@ -12,12 +12,11 @@
 
 * Functional Acceptance
 
-** Startup sequence test
+** Startup sequence test :FAT:SAT:
 :PROPERTIES:
 :CUSTOM_ID: ATP-SYS-001
 :STATUS: REVIEW
 :OWNER: Test Engineering
-:STAGES: FAT SAT
 :REQUIREMENTS: REQ-SYS-001
 :DESIGN_ITEMS: DES-SYS-001
 :EQUIPMENT: EQ-DMM-001
@@ -29,12 +28,11 @@ and retain the controller event log.
 
 * Performance Acceptance
 
-** Performance verification
+** Performance verification :FAT:SAT:
 :PROPERTIES:
 :CUSTOM_ID: ATP-PERF-001
 :STATUS: DRAFT
 :OWNER: Test Engineering
-:STAGES: FAT SAT
 :REQUIREMENTS: REQ-PERF-001
 :DESIGN_ITEMS: DES-MECH-001
 :EQUIPMENT: EQ-DIM-001

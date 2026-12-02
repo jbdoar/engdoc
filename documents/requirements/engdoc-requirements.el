@@ -8,7 +8,8 @@
   "Directory containing the requirements exporter.")
 
 (defun engdoc-requirements-export (&optional file)
-  "Export requirements FILE to PDF, XLSX and FAT/SAT checklists."
+  "Export requirements FILE to PDF and the XLSX requirements register.
+FAT/SAT checklists come from the acceptance document."
   (interactive)
 
   (let ((file (or file buffer-file-name)))
@@ -19,19 +20,11 @@
 
     (let* ((export-dir (engdoc-export-directory file))
 	   (outputs '("requirements.tex" "requirements.pdf"
-	              "requirements.xlsx" "fat.xlsx" "sat.xlsx"))
-	   (checklist-script
-	    (expand-file-name
-	     "export_checklists.py"
-	     engdoc-requirements-directory))
-
+	              "requirements.xlsx"))
            (script (expand-file-name
                     "export_requirements.py"
                     engdoc-requirements-directory)))
 
-      (unless (file-exists-p checklist-script)
-	(error "Checklist exporter missing: %s" checklist-script))
-      
       ;; Save the source before validation.
       (with-current-buffer (find-file-noselect file)
 	(save-buffer))
@@ -50,10 +43,7 @@
 
            ;; Spreadsheet outputs.
            (engdoc-run-python script (list file xlsx-file)
-                              "Exporting requirements register")
-           (engdoc-run-python checklist-script
-                              (list file staging-directory)
-                              "Exporting FAT/SAT checklists"))))
+                              "Exporting requirements register"))))
       
       (message "Requirements export complete: %s" export-dir))))
 

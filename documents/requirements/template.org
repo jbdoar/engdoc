@@ -60,10 +60,11 @@
 #       FAT      Factory Acceptance Test.
 #       SAT      Site Acceptance Test.
 #       FAT SAT  Both factory and site.
-#       NONE     Deliberately excluded from both checklists.
+#       NONE     Deliberately not verified at FAT or SAT.
 #
-#     Missing stages produce a warning and are excluded from both
-#     checklists. Unrecognized stages cause validation to fail.
+#     Missing stages produce a warning. Unrecognized stages cause
+#     validation to fail. The FAT/SAT checklists themselves are exported
+#     from the acceptance document (acceptance.org).
 #
 #   ACCEPTANCE_CRITERIA
 #     State the objective conditions required for acceptance.
@@ -86,8 +87,6 @@
 #
 #     exports/requirements.pdf   Formatted requirements document.
 #     exports/requirements.xlsx  Requirements register.
-#     exports/fat.xlsx           Factory acceptance checklist.
-#     exports/sat.xlsx           Site acceptance checklist.
 #
 #   Validation runs before requirements artifacts are generated.
 #   Fatal validation errors stop the requirements export.

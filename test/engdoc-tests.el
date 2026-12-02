@@ -209,5 +209,141 @@
     (let ((engdoc-latex-compiler "lualatex"))
       (should (equal (engdoc--profile-compiler file) "lualatex")))))
 
+(defun engdoc-test--write (file content)
+  "Write CONTENT to FILE, creating parent directories."
+  (make-directory (file-name-directory file) t)
+  (with-temp-file file (insert content)))
+
+(defun engdoc-test--profile-fixture (root)
+  "Create a document and a trusted `probe' profile under ROOT.
+Return the document filename."
+  (let ((profile (expand-file-name "shared/probe/" root)))
+    (engdoc-test--write
+     (expand-file-name "profile.json" profile)
+     (concat "{\"name\": \"probe\","
+             " \"latex_class\": {\"name\": \"probe-article\","
+             " \"header\": \"\\\\documentclass[11pt]{article}\"},"
+             " \"emacs_lisp\": \"probe.el\","
+             " \"export_filters\": {\"table\": [\"engdoc-test-probe-filter\"]}}"))
+    (engdoc-test--write
+     (expand-file-name "probe.el" profile)
+     ";;; -*- lexical-binding: t; -*-\n(defun engdoc-test-probe-filter (text _backend _info) (concat \"%probe\\n\" text))\n")
+    (engdoc-test--write
+     (expand-file-name "project/doc.org" root)
+     "#+TITLE: Probe\n#+ENGDOC_PROFILE: probe\n\n* One\n\n| a | b |\n")
+    (expand-file-name "project/doc.org" root)))
+
+(ert-deftest engdoc-profile-path-environment-and-trust ()
+  (let* ((root (make-temp-file "engdoc-profile" t))
+         (file (engdoc-test--profile-fixture root))
+         (process-environment
+          (cons (concat "ENGDOC_PROFILE_PATH=" (expand-file-name "shared" root))
+                process-environment)))
+    (unwind-protect
+        (progn
+          (should (plist-get (engdoc-profile file) :trusted))
+          ;; The same profile inside the project may not load Lisp.
+          (copy-directory (expand-file-name "shared/probe" root)
+                          (expand-file-name "project/.engdoc/profiles/probe" root)
+                          nil t t)
+          (should-not (plist-get (engdoc-profile file) :trusted))
+          (should-error (engdoc--profile-export-filters file)))
+      (delete-directory root t))))
+
+(ert-deftest engdoc-profile-class-and-filters-apply-to-latex-export ()
+  (require 'ox-latex)
+  (let* ((root (make-temp-file "engdoc-profile" t))
+         (file (engdoc-test--profile-fixture root))
+         (tex (expand-file-name "doc.tex" root))
+         (process-environment
+          (cons (concat "ENGDOC_PROFILE_PATH=" (expand-file-name "shared" root))
+                process-environment)))
+    (unwind-protect
+        (let* ((class (engdoc--profile-latex-class file))
+               (filters (engdoc--profile-export-filters file))
+               (engdoc--export-latex-class (car class))
+               (org-latex-classes (cons (cdr class) org-latex-classes))
+               (org-export-before-processing-functions
+                (list #'engdoc-insert-profile-latex-header)))
+          (should (equal (car class) "probe-article"))
+          (should (equal filters '((org-export-filter-table-functions
+                                    engdoc-test-probe-filter))))
+          (engdoc--call-with-export-filters
+           filters
+           (lambda ()
+             (with-current-buffer (find-file-noselect file)
+               (org-export-to-file 'latex tex)
+               (kill-buffer))))
+          ;; Filters are scoped to the export.
+          (should-not (memq 'engdoc-test-probe-filter
+                            org-export-filter-table-functions))
+          (let ((text (with-temp-buffer (insert-file-contents tex)
+                                        (buffer-string))))
+            (should (string-match-p "%probe" text))
+            (should (string-match-p "documentclass\\[11pt\\]{article}" text))))
+      (delete-directory root t))))
+
+(ert-deftest engdoc-metadata-table-is-one-table ()
+  (let ((engdoc--export-metadata '(("TITLE" . "T") ("ENGDOC_PROJECT_NAME" . "P")
+                                   ("ENGDOC_REVISION" . "A"))))
+    (with-temp-buffer
+      (insert "* H\n")
+      (engdoc-insert-export-metadata 'latex)
+      (should (string-match-p
+               "|---\\+---|\n| Title | T |\n| Project Name | P |\n| Revision | A |\n\n\\* H"
+               (buffer-string))))))
+
+(ert-deftest engdoc-profile-header-lines-become-separate-keywords ()
+  (let ((engdoc--export-latex-header "\\input{h.tex}\n\\SetId{X}")
+        (engdoc--export-latex-class "probe-article"))
+    (with-temp-buffer
+      (insert "* H\n")
+      (engdoc-insert-profile-latex-header 'latex)
+      (should (equal (buffer-string)
+                     (concat "#+LATEX_CLASS: probe-article\n"
+                             "#+LATEX_HEADER: \\input{h.tex}\n"
+                             "#+LATEX_HEADER: \\SetId{X}\n* H\n"))))))
+
+(ert-deftest engdoc-export-filters-are-not-duplicated ()
+  (let ((org-export-filter-table-functions '(ignore)))
+    (engdoc--call-with-export-filters
+     '((org-export-filter-table-functions ignore identity))
+     (lambda ()
+       (should (equal org-export-filter-table-functions '(ignore identity)))))
+    (should (equal org-export-filter-table-functions '(ignore)))))
+
+(ert-deftest engdoc-simple-items-render-as-one-table ()
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Checks\n\nIntro.\n\n"
+            "** First\n:PROPERTIES:\n:CUSTOM_ID: ATP-A-001\n"
+            ":METHOD: Inspection\n:ACCEPTANCE_CRITERIA: 2\n:END:\n\n"
+            "** Second\n:PROPERTIES:\n:CUSTOM_ID: ATP-A-002\n"
+            ":METHOD: Measurement\n:ACCEPTANCE_CRITERIA: A | B\n:END:\n# note\n\n"
+            "** Detailed\n:PROPERTIES:\n:CUSTOM_ID: ATP-A-003\n"
+            ":ACCEPTANCE_CRITERIA: C\n:END:\n\nSteps.\n")
+    (let ((engdoc--export-compact-items
+           '(:title "Check" :columns ("METHOD" "ACCEPTANCE_CRITERIA"))))
+      (engdoc-insert-item-summaries 'latex))
+    (let ((text (buffer-string)))
+      ;; Simple items become rows; their headings are gone.
+      (should-not (string-match-p "^\\*\\* First" text))
+      (should (string-match-p "^#\\+ATTR_LATEX: :align " text))
+      (should (string-match-p
+               "| ID | Check | Method | Acceptance Criteria |\n|-\n| ATP-A-001 | First | Inspection | 2 |\n| ATP-A-002 | Second | Measurement | A \\\\vert{} B |\n"
+               text))
+      ;; The detailed procedure keeps its heading and summary table.
+      (should (string-match-p "^\\*\\* Detailed" text))
+      (should (string-match-p "| \\*ID\\* | ATP-A-003 |" text))
+      (should (string-match-p "Intro\\." text)))))
+
+(ert-deftest engdoc-simple-item-table-omits-empty-columns ()
+  (let ((text (engdoc--compact-table
+               '(("One" ("CUSTOM_ID" . "ATP-1") ("ACCEPTANCE_CRITERIA" . "2"))
+                 ("Two" ("CUSTOM_ID" . "ATP-2")))
+               '(:title "Check" :columns ("METHOD" "ACCEPTANCE_CRITERIA")))))
+    (should (string-match-p "| ID | Check | Acceptance Criteria |" text))
+    (should-not (string-match-p "Method" text))))
+
 (provide 'engdoc-tests)
 ;;; engdoc-tests.el ends here

@@ -73,8 +73,10 @@ Interactive failures display the `*engdoc-export*` log buffer.
 
 Generated files are written beneath the project's `exports/` directory. The
 templates document their Org headings, properties, and editing conventions.
-Generated acceptance checklists are blank execution templates; preserve
-completed records outside `exports/` before re-exporting.
+The acceptance document exports the shared FAT and SAT checklists
+(`fat.xlsx`, `sat.xlsx`); stage tags on its headings decide which checklist
+each procedure appears in. Generated checklists are blank execution
+templates; preserve completed records outside `exports/` before re-exporting.
 
 Exports are transactional per document type. A complete new artifact set is
 built and checked in a staging directory before existing outputs are replaced;
@@ -119,7 +121,8 @@ Presentation and external data contracts are independent. Set a presentation
 profile with `#+ENGDOC_PROFILE: name`; it may supply a LaTeX header, branding,
 and document styling without changing engineering content. Profiles are loaded
 from a project's `.engdoc/profiles/` directory first, then from directories in
-`engdoc-profile-directories`. The built-in `default` profile preserves the
+`ENGDOC_PROFILE_PATH` and `engdoc-profile-directories`. Trusted (non-project)
+profiles may also supply a LaTeX class and Org export filters. The built-in `default` profile preserves the
 neutral repository styling.
 
 Machine-facing outputs use format adapters. For example,

@@ -28,7 +28,6 @@ from engdoc_org import read_headings
 from export_bom import parse_bom, write_xlsx as write_bom, export_bom
 from export_schedule import parse_project, write_gantt
 from export_requirements import parse_requirements, validate_requirements, export_xlsx
-from export_checklists import export_checklist
 from validate_project import validate_project
 from engdoc_metadata import load_and_validate_metadata
 from export_traceability import validate_project_set, export_traceability
@@ -40,7 +39,9 @@ from export_design import (
 from export_acceptance import (
     parse_procedures,
     validate_procedures,
-    export_xlsx as export_acceptance_xlsx,
+    export_checklists,
+    export_stage_xlsx,
+    read_identification,
 )
 from export_calibration import (
     parse_equipment,
@@ -291,20 +292,63 @@ class ExporterTests(unittest.TestCase):
         self.assertEqual(len(procedures), 3)
 
         with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / "acceptance.xlsx"
-            export_acceptance_xlsx(procedures, output, metadata)
-            workbook = load_workbook(output)
-            self.assertEqual(
-                workbook.sheetnames,
-                ["READ ME", "Procedures", "FAT", "SAT", "Metadata"],
+            metadata["ENGDOC_SUPPLIER"] = "Acme"
+            paths = export_checklists(
+                procedures, directory, metadata,
+                [("Machine Serial Number", "SN-1"), ("Test Date", "")],
             )
-            self.assertIn("NOT A COMPLETED RECORD", workbook["READ ME"]["A1"].value)
-            fat = workbook["FAT"]
-            self.assertEqual(fat["A2"].value, "ATP-SYS-001")
-            self.assertIsNone(fat["D2"].value)
-            self.assertIsNone(fat["G2"].value)
-            self.assertEqual(len(fat.data_validations.dataValidation), 1)
+            self.assertEqual([path.name for path in paths], ["fat.xlsx", "sat.xlsx"])
+            workbook = load_workbook(Path(directory) / "fat.xlsx")
+            self.assertEqual(
+                workbook.sheetnames, ["Checklist", "Procedures", "Metadata"]
+            )
+            fat = workbook["Checklist"]
+            values = [[cell.value for cell in row] for row in fat.iter_rows()]
+            flat = [value for row in values for value in row if value]
+            self.assertEqual(fat["A1"].value, "ENGINEERING PROJECT - FACTORY ACCEPTANCE TEST")
+            self.assertEqual(fat["A4"].value, "Machine Serial Number")
+            self.assertEqual(fat["B4"].value, "SN-1")
+            self.assertEqual(fat["D4"].value, "Test Date")
+            header = values.index(["ID", "Requirement / Check", "Method",
+                                   "Acceptance Criteria", "Result / Evidence",
+                                   "Status", "Date"])
+            self.assertEqual(values[header + 1][0], "FUNCTIONAL ACCEPTANCE")
+            check = values[header + 2]
+            self.assertEqual(check[:3], ["FAT-SYS-001", "Startup sequence test",
+                                         "Functional Test"])
+            self.assertEqual(check[4:], [None, None, None])
+            self.assertIn("Acme Representative", flat)
+            self.assertIn("Customer Representative", flat)
+            self.assertNotIn("FAT-INST-001", flat)  # Tagged :SAT: only.
+            self.assertFalse(any(str(v).startswith("ATP-") for v in flat))
+            formulas = [v.formula1 for v in fat.data_validations.dataValidation]
+            self.assertIn('"PASS,FAIL,N/A"', formulas)
+            self.assertIn('"PASS,PASS WITH OPEN ITEMS,FAIL"', formulas)
+            self.assertEqual(fat.print_title_rows, f"${header + 1}:${header + 1}")
+            # Detailed procedure text is linked from the checklist ID.
+            link = fat.cell(row=header + 3, column=1).hyperlink
+            self.assertIn("Procedures", link.location or link.target)
+            sat = load_workbook(Path(directory) / "sat.xlsx")["Checklist"]
+            self.assertIn("SAT-INST-001",
+                          [row[0].value for row in sat.iter_rows()])
+            procedures_sheet = workbook["Procedures"]
+            self.assertEqual(procedures_sheet["A4"].value, "FAT-SYS-001")
+            self.assertIn("Initiate startup", procedures_sheet["E4"].value)
             self.assertEqual(workbook.properties.identifier, "ENG-0001-ATP")
+
+    def test_acceptance_reads_identification_table(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "acceptance.org"
+            source.write_text(
+                "#+NAME: system-identification\n| Parameter | Value |\n"
+                "|---+---|\n| Machine Serial Number | =SN_{nn}= |\n"
+                "| Test Date | |\n\nAfter.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                read_identification(source),
+                [("Machine Serial Number", "SN_{nn}"), ("Test Date", "")],
+            )
 
     def test_acceptance_rejects_invalid_procedures(self):
         base = (
@@ -314,20 +358,22 @@ class ExporterTests(unittest.TestCase):
             "#+ENGDOC_STATUS: DRAFT\n"
         )
         cases = {
-            "status": (":STATUS: INVALID\n:OWNER: Test\n:STAGES: FAT\n"
+            "status": (":FAT:", ":STATUS: INVALID\n:OWNER: Test\n"
                        ":ACCEPTANCE_CRITERIA: Pass", "STATUS"),
-            "stage": (":STATUS: DRAFT\n:OWNER: Test\n:STAGES: FIELD\n"
-                      ":ACCEPTANCE_CRITERIA: Pass", "invalid stage"),
-            "owner": (":STATUS: DRAFT\n:STAGES: FAT\n"
+            "stage": (":FIELD:", ":STATUS: DRAFT\n:OWNER: Test\n"
+                      ":ACCEPTANCE_CRITERIA: Pass", "no stage"),
+            "owner": (":FAT:", ":STATUS: DRAFT\n"
                       ":ACCEPTANCE_CRITERIA: Pass", "missing OWNER"),
-            "criteria": (":STATUS: DRAFT\n:OWNER: Test\n:STAGES: FAT",
+            "criteria": (":FAT:", ":STATUS: DRAFT\n:OWNER: Test",
                          "missing ACCEPTANCE_CRITERIA"),
+            "stages-property": ("", ":STATUS: DRAFT\n:OWNER: Test\n:STAGES: FAT\n"
+                                ":ACCEPTANCE_CRITERIA: Pass", "no longer a property"),
         }
-        for name, (properties, message) in cases.items():
+        for name, (tags, properties, message) in cases.items():
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 source = Path(directory) / "acceptance.org"
                 source.write_text(
-                    base + "* Tests\n** Procedure\n:PROPERTIES:\n"
+                    base + "* Tests\n** Procedure " + tags + "\n:PROPERTIES:\n"
                     ":CUSTOM_ID: ATP-TEST-001\n" + properties
                     + "\n:END:\nExecute the procedure.\n",
                     encoding="utf-8",
@@ -335,6 +381,46 @@ class ExporterTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     procedures = parse_procedures(source)
                     validate_procedures(procedures)
+
+    def test_acceptance_simple_check_needs_no_description(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "acceptance.org"
+            source.write_text(
+                "* Checks :FAT:SAT:\n** Measurement points\n:PROPERTIES:\n"
+                ":CUSTOM_ID: ATP-SYS-001\n:STATUS: DRAFT\n:OWNER: Test\n"
+                ":METHOD: Inspection\n:ACCEPTANCE_CRITERIA: 2\n"
+                ":END:\n",
+                encoding="utf-8",
+            )
+            procedures = parse_procedures(source)
+            self.assertEqual(procedures[0]["method"], "Inspection")
+            self.assertEqual(procedures[0]["description"], "")
+            # Stage tags are inherited from the section heading.
+            self.assertEqual(procedures[0]["stages"], ["FAT", "SAT"])
+
+    def test_acceptance_procedure_text_includes_subsections(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "acceptance.org"
+            source.write_text(
+                "* Checks :FAT:\n** Light isolation\n:PROPERTIES:\n"
+                ":CUSTOM_ID: ATP-CAL-009\n:STATUS: DRAFT\n:OWNER: Test\n"
+                ":ACCEPTANCE_CRITERIA: < 1%\n:END:\n"
+                "Verify external light\nis negligible.\n# note\n"
+                "*** Method\nMeasure with LED\non and off.\n"
+                "*** Data to Record\n- LED on\n- LED off\n"
+                "** Next check\n:PROPERTIES:\n:CUSTOM_ID: ATP-CAL-010\n"
+                ":STATUS: DRAFT\n:OWNER: Test\n"
+                ":ACCEPTANCE_CRITERIA: Pass\n:END:\n",
+                encoding="utf-8",
+            )
+            procedures = parse_procedures(source)
+            self.assertEqual(
+                procedures[0]["description"],
+                "Verify external light is negligible.\n\n"
+                "Method:\nMeasure with LED on and off.\n\n"
+                "Data to Record:\n- LED on\n- LED off",
+            )
+            self.assertEqual(procedures[1]["description"], "")
 
     def test_design_template_and_register(self):
         source = ROOT / "documents" / "design" / "template.org"
@@ -524,8 +610,6 @@ class ExporterTests(unittest.TestCase):
             write_gantt(parse_project(project_source), output / "schedule.xlsx",
                         project_metadata)
             export_xlsx(requirements, output / "requirements.xlsx", metadata)
-            export_checklist(requirements, "FAT", output / "fat.xlsx", metadata)
-            export_checklist(requirements, "SAT", output / "sat.xlsx", metadata)
             for artifact in output.iterdir():
                 self.assertGreater(artifact.stat().st_size, 0)
 
@@ -561,14 +645,6 @@ class ExporterTests(unittest.TestCase):
             self.assertEqual(requirements_book.properties.identifier,
                              "ENG-0001-REQ")
 
-            fat_book = load_workbook(output / "fat.xlsx")
-            fat_sheet = fat_book["FAT"]
-            self.assertEqual(fat_sheet.freeze_panes, "C2")
-            self.assertEqual(fat_sheet["F2"].value, None)
-            self.assertEqual(len(fat_sheet.data_validations.dataValidation), 1)
-            validation = fat_sheet.data_validations.dataValidation[0]
-            self.assertEqual(validation.formula1, '"PASS,FAIL,N/A,NOT RUN"')
-            self.assertIn("F2", str(validation.sqref))
 
     def test_template_is_valid(self):
         requirements = parse_requirements(
