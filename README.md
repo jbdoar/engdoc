@@ -100,6 +100,19 @@ Project and document IDs are stable identifiers. Status is one of `DRAFT`,
 `REVIEW`, `RELEASED`, or `OBSOLETE`; released documents require an ISO
 `YYYY-MM-DD` issue date. Related document IDs may be space- or comma-separated.
 
+## PDF and HTML rendering
+
+Every heading with a `CUSTOM_ID` is a controlled item. Org does not export
+property drawers, so PDF and HTML exports insert a summary table beneath each
+controlled item showing its ID followed by its non-empty properties (status,
+owner, stages, acceptance criteria, trace links, and so on) in drawer order.
+Properties listed in `engdoc-hidden-item-properties` are omitted.
+
+PDFs are compiled with XeLaTeX by default (`engdoc-latex-compiler`), so
+Unicode such as `°`, `±`, `×`, `≤`, and `≥` in engineering text needs no
+special handling. A profile may select another engine with `latex_compiler`
+in `profile.json`.
+
 ## Profiles and external formats
 
 Presentation and external data contracts are independent. Set a presentation

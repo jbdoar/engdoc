@@ -177,11 +177,20 @@ MARKER must exist in the selected directory."
                         (engdoc--latex-command-value value)) lines))))
     (string-join (nreverse lines) "\n")))
 
+(defcustom engdoc-latex-compiler "xelatex"
+  "LaTeX compiler used for PDF exports unless a profile selects another.
+XeLaTeX handles Unicode in engineering text (for example, the
+characters \u2265, \u00b0, and \u00d7) without extra configuration."
+  :type '(choice (const "xelatex") (const "lualatex") (const "pdflatex")
+                 string)
+  :group 'engdoc)
+
 (defun engdoc--profile-compiler (file)
-  "Return the LaTeX compiler selected by FILE's profile."
+  "Return the LaTeX compiler selected by FILE's profile.
+Fall back to `engdoc-latex-compiler'."
   (or (alist-get 'latex_compiler
                  (plist-get (engdoc--profile-data file) :data))
-      org-latex-compiler))
+      engdoc-latex-compiler))
 
 (defun engdoc--profile-process-environment (file)
   "Return a process environment with FILE's profile TeX paths applied."
@@ -240,6 +249,82 @@ MARKER must exist in the selected directory."
                             (cdr field) (engdoc--org-table-value value)))))
       (insert "\n")))))
 
+(defcustom engdoc-hidden-item-properties '("VISIBILITY" "CHECKLIST")
+  "Property names never rendered in a controlled item's export summary."
+  :type '(repeat string)
+  :group 'engdoc)
+
+(defun engdoc--property-label (name)
+  "Return a readable label for property NAME, such as Acceptance Criteria."
+  (if (string= name "CUSTOM_ID")
+      "ID"
+    (mapconcat (lambda (word)
+                 (if (member word '("ID" "PN" "MPN" "QTY" "UPH"))
+                     word
+                   (capitalize word)))
+               (split-string name "_" t)
+               " ")))
+
+(defun engdoc--item-properties ()
+  "Return the current heading's drawer properties as an ordered alist.
+Return nil when the heading has no property drawer."
+  (save-excursion
+    (org-back-to-heading t)
+    (let ((limit (save-excursion (outline-next-heading) (point)))
+          (properties nil))
+      (when (re-search-forward "^[ \t]*:PROPERTIES:[ \t]*$" limit t)
+        (forward-line)
+        (while (and (< (point) limit)
+                    (not (looking-at-p "^[ \t]*:END:[ \t]*$")))
+          (when (looking-at "^[ \t]*:\\([^:+ \t\n]+\\)\\+?:[ \t]*\\(.*?\\)[ \t]*$")
+            (push (cons (upcase (match-string-no-properties 1))
+                        (match-string-no-properties 2))
+                  properties))
+          (forward-line)))
+      (nreverse properties))))
+
+(defun engdoc--item-summary-table (properties)
+  "Return Org table text summarizing controlled item PROPERTIES."
+  (let* ((id (cdr (assoc "CUSTOM_ID" properties)))
+         (rows (cons (cons "CUSTOM_ID" id)
+                     (seq-remove
+                      (lambda (pair)
+                        (or (string= (car pair) "CUSTOM_ID")
+                            (string-empty-p (cdr pair))
+                            (member (car pair) engdoc-hidden-item-properties)))
+                      properties))))
+    (concat
+     "\n#+ATTR_LATEX: :align >{\\raggedright\\arraybackslash}p{0.31\\linewidth}"
+     ">{\\raggedright\\arraybackslash}p{0.61\\linewidth}\n"
+     "#+ATTR_HTML: :class engdoc-item\n"
+     "|-\n"
+     (mapconcat (lambda (pair)
+                  (format "| *%s* | %s |\n"
+                          (engdoc--property-label (car pair))
+                          (engdoc--org-table-value (cdr pair))))
+                rows "")
+     "|-\n\n")))
+
+(defun engdoc-insert-item-summaries (_backend)
+  "Render each controlled item's properties in an Org export copy.
+A controlled item is a heading whose property drawer has a CUSTOM_ID.
+Property drawers are not exported, so their identifiers, criteria, and
+trace links are inserted as a visible table beneath the heading."
+  (let ((found nil))
+    (goto-char (point-max))
+    (while (re-search-backward org-heading-regexp nil t)
+      (let ((properties (engdoc--item-properties)))
+        (when (assoc "CUSTOM_ID" properties)
+          (setq found t)
+          (save-excursion
+            (org-end-of-meta-data t)
+            (unless (bolp) (insert "\n"))
+            (insert (engdoc--item-summary-table properties))))))
+    (when found
+      ;; Column specifications use array's >{...} syntax.
+      (goto-char (point-min))
+      (insert "#+LATEX_HEADER: \\usepackage{array}\n"))))
+
 (defun engdoc-export-org-pdf (file staging-directory basename)
   "Export Org FILE to BASENAME.tex and BASENAME.pdf in STAGING-DIRECTORY.
 Return a list containing the absolute TeX and PDF filenames."
@@ -254,6 +339,7 @@ Return a list containing the absolute TeX and PDF filenames."
          (process-environment (engdoc--profile-process-environment file))
          (org-export-before-processing-functions
           (append (list #'engdoc-insert-profile-latex-header
+                        #'engdoc-insert-item-summaries
                         #'engdoc-insert-export-metadata)
                   org-export-before-processing-functions)))
     (with-current-buffer (find-file-noselect file)
@@ -268,8 +354,9 @@ Return a list containing the absolute TeX and PDF filenames."
   (require 'ox-html)
   (let ((engdoc--export-metadata (engdoc-read-metadata file))
         (org-export-before-processing-functions
-         (cons #'engdoc-insert-export-metadata
-               org-export-before-processing-functions))
+         (append (list #'engdoc-insert-item-summaries
+                       #'engdoc-insert-export-metadata)
+                 org-export-before-processing-functions))
         (org-export-with-toc t)
         (org-export-with-section-numbers t)
         (org-html-htmlize-output-type nil)

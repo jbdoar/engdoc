@@ -176,5 +176,38 @@
     (should (string-match-p "Probe failed (exit status 3): Unknown requirement REQ-X"
                             (error-message-string err)))))
 
+(ert-deftest engdoc-item-summaries-render-controlled-properties ()
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Section\n\nIntro.\n\n** Check\n:PROPERTIES:\n"
+            ":CUSTOM_ID: ATP-SYS-001\n:STATUS: DRAFT\n:REQUIREMENTS:\n"
+            ":ACCEPTANCE_CRITERIA: A | B ≥ 2\n:CHECKLIST: t\n:END:\n\nMethod: Inspection.\n")
+    (engdoc-insert-item-summaries 'latex)
+    (let ((text (buffer-string)))
+      (should (string-prefix-p "#+LATEX_HEADER: \\usepackage{array}\n" text))
+      (should (string-match-p "| \\*ID\\* | ATP-SYS-001 |" text))
+      (should (string-match-p "| \\*Acceptance Criteria\\* | A \\\\vert{} B ≥ 2 |" text))
+      ;; Empty and hidden properties are omitted.
+      (should-not (string-match-p "\\*Requirements\\*" text))
+      (should-not (string-match-p "\\*Checklist\\*" text))
+      ;; The table follows the drawer and precedes the body.
+      (should (< (string-match "| \\*ID\\*" text)
+                 (string-match "Method: Inspection" text)))
+      ;; Headings without CUSTOM_ID are untouched.
+      (should (= 1 (how-many "^| \\*ID\\*" (point-min) (point-max)))))))
+
+(ert-deftest engdoc-item-summaries-skip-documents-without-items ()
+  (with-temp-buffer
+    (org-mode)
+    (insert "* Plain\n\nText.\n")
+    (engdoc-insert-item-summaries 'latex)
+    (should (equal (buffer-string) "* Plain\n\nText.\n"))))
+
+(ert-deftest engdoc-defaults-to-xelatex ()
+  (let ((file (expand-file-name "test/requirements.org" engdoc-directory)))
+    (should (equal (engdoc--profile-compiler file) "xelatex"))
+    (let ((engdoc-latex-compiler "lualatex"))
+      (should (equal (engdoc--profile-compiler file) "lualatex")))))
+
 (provide 'engdoc-tests)
 ;;; engdoc-tests.el ends here
